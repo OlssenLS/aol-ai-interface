@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Peat Fire AI Model — Test Console</title>
+</head>
+<body>
+  <h1>Peat Fire Early Warning — Test Console</h1>
+  <p>Plain HTML + thin Node BE proxy to <code>aol-ai-model</code>.</p>
+
+  <hr>
+
+  <h2>1. Server &amp; Model Status</h2>
+  <button type="button" id="btn-health">Check /api/health</button>
+  <button type="button" id="btn-info">Fetch /api/model/info</button>
+  <p id="health-status">Status: not checked</p>
+  <details>
+    <summary>Raw Health / Model Info JSON</summary>
+    <pre id="info-output"></pre>
+  </details>
+
+  <hr>
+
+  <h2>2. Test Prediction (M1, M2, M3)</h2>
+  <fieldset>
+    <legend>Step A: Build Test Input (needs 90+ days daily weather history)</legend>
+
+    <label>Preset:
+      <select id="preset-select">
+        <option value="-2.25,113.75,65">Palangka Raya (-2.25, 113.75, peat 65%)</option>
+        <option value="-2.75,112.75,55">Sampit / Kotim (-2.75, 112.75, peat 55%)</option>
+        <option value="-3.25,114.25,70">Kapuas / Pulang Pisau (-3.25, 114.25, peat 70%)</option>
+        <option value="0.25,111.75,35">Sintang (0.25, 111.75, peat 35%)</option>
+      </select>
+    </label>
+    <br><br>
+
+    <label>Lat: <input type="number" id="lat" step="0.01" value="-2.25"></label>
+    <label>Lon: <input type="number" id="lon" step="0.01" value="113.75"></label>
+    <label>Peat %: <input type="number" id="peat" min="0" max="100" step="1" value="65"></label>
+    <label>Days: <input type="number" id="days" min="30" max="400" value="365"></label> (365 recommended)
+    <br><br>
+
+    <label>End Date: <input type="date" id="end-date"></label>
+    <button type="button" id="btn-date-today">Today</button>
+    <button type="button" id="btn-date-2023">2023-09-30 (El Nino)</button>
+    <button type="button" id="btn-date-2019">2019-09-20 (El Nino)</button>
+    <br><br>
+
+    <button type="button" id="btn-nasa">Load Live NASA POWER (1 Cell)</button>
+    <button type="button" id="btn-nasa-all">Load All 4 Presets (NASA POWER)</button>
+    <br><br>
+    <label>Synthetic Scenario:
+      <select id="scenario">
+        <option value="normal">normal</option>
+        <option value="dry">dry (drought / El Nino)</option>
+        <option value="wet">wet (rainy)</option>
+      </select>
+    </label>
+    <button type="button" id="btn-synth">Generate Synthetic (1 Cell)</button>
+    <button type="button" id="btn-synth-all">Generate All 4 Presets (Synthetic)</button>
+    <br><br>
+    <span id="data-status"></span>
+  </fieldset>
+
+  <br>
+
+  <fieldset>
+    <legend>Step B: Request Payload &amp; Run Predict</legend>
+    <textarea id="predict-payload" rows="12" cols="100" placeholder="Load NASA POWER or Synthetic data first, or paste POST /api/v1/predict JSON here..."></textarea>
+    <br>
+    <button type="button" id="btn-predict">Run Predict (POST /api/predict)</button>
+    <span id="predict-status"></span>
+  </fieldset>
+
+  <h3>Prediction Results</h3>
+  <div id="predict-summary"></div>
+  <details>
+    <summary>Raw Predict Response JSON</summary>
+    <pre id="predict-raw"></pre>
+  </details>
+
+  <hr>
+
+  <h2>3. Test BMKG Village Forecast (Display Only)</h2>
+  <p>Not model input. Example codes: <code>31.71.03.1001</code> (Kemayoran), <code>62.71.01.1001</code> (Pahandut, Palangka Raya).</p>
+  <label>adm4: <input type="text" id="adm4" value="62.71.01.1001"></label>
+  <button type="button" id="btn-bmkg">Fetch BMKG Forecast</button>
+  <span id="bmkg-status"></span>
+  <div id="bmkg-result"></div>
+
+  <script>
+    function clearEl(el) {
+      while (el.firstChild) el.removeChild(el.firstChild);
+    }
+
+    function addText(parent, tag, text) {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    }
+
+    function buildTable(headers, rows) {
+      const table = document.createElement("table");
+      table.border = "1";
+      table.cellPadding = "4";
+      const thead = document.createElement("thead");
+      const trH = document.createElement("tr");
+      for (const h of headers) addText(trH, "th", h);
+      thead.appendChild(trH);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        for (const cell of row) addText(tr, "td", String(cell ?? ""));
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      return table;
+    }
+
+    async function fetchJson(url, options) {
+      const resp = await fetch(url, options);
+      const data = await resp.json();
+      return { ok: resp.ok, status: resp.status, data };
+    }
+
+    document.getElementById("preset-select").addEventListener("change", (e) => {
+      const [lat, lon, peat] = e.target.value.split(",");
+      document.getElementById("lat").value = lat;
+      document.getElementById("lon").value = lon;
+      document.getElementById("peat").value = peat;
+    });
+
+    async function checkHealth() {
+      const statusEl = document.getElementById("health-status");
+      const outEl = document.getElementById("info-output");
+      statusEl.textContent = "Checking...";
+      const { ok, status, data } = await fetchJson("/api/health");
+      statusEl.textContent = ok
+        ? `OK (HTTP ${status}) — model_loaded: ${data.model_api?.model_loaded}`
+        : `Error (HTTP ${status}) — ${data.model_api?.detail || data.error || "failed"}`;
+      outEl.textContent = JSON.stringify(data, null, 2);
+    }
+
+    document.getElementById("btn-health").addEventListener("click", checkHealth);
+
+    document.getElementById("btn-info").addEventListener("click", async () => {
+      const statusEl = document.getElementById("health-status");
+      const outEl = document.getElementById("info-output");
+      statusEl.textContent = "Fetching model info...";
+      const { ok, status, data } = await fetchJson("/api/model/info");
+      statusEl.textContent = ok ? `Model info loaded (HTTP ${status})` : `Error (HTTP ${status})`;
+      outEl.textContent = JSON.stringify(data, null, 2);
+    });
+
+    const endDateEl = document.getElementById("end-date");
+    endDateEl.value = new Date().toISOString().slice(0, 10);
+
+    document.getElementById("btn-date-today").addEventListener("click", () => {
+      endDateEl.value = new Date().toISOString().slice(0, 10);
+    });
+    document.getElementById("btn-date-2023").addEventListener("click", () => {
+      endDateEl.value = "2023-09-30";
+    });
+    document.getElementById("btn-date-2019").addEventListener("click", () => {
+      endDateEl.value = "2019-09-20";
+    });
+
+    function buildQueryParams(lat, lon, peat) {
+      const params = new URLSearchParams({
+        lat,
+        lon,
+        peat_frac: peat,
+        days: document.getElementById("days").value,
+        scenario: document.getElementById("scenario").value,
+      });
+      if (endDateEl.value) params.set("end", endDateEl.value);
+      return params;
+    }
+
+    async function loadTestData(endpoint) {
+      const statusEl = document.getElementById("data-status");
+      const payloadEl = document.getElementById("predict-payload");
+      statusEl.textContent = "Loading...";
+      const params = buildQueryParams(
+        document.getElementById("lat").value,
+        document.getElementById("lon").value,
+        document.getElementById("peat").value
+      );
+      const { ok, status, data } = await fetchJson(`${endpoint}?${params}`);
+      if (!ok) {
+        statusEl.textContent = `Failed (HTTP ${status}): ${data.error || "unknown"}`;
+        return;
+      }
+      const body = { cells: [data.cell] };
+      payloadEl.value = JSON.stringify(body, null, 2);
+      statusEl.textContent = `Loaded ${data.cell.history.length} days (${data.source}) for ${data.cell.cell_id}`;
+    }
+
+    async function loadAllPresets(endpoint) {
+      const statusEl = document.getElementById("data-status");
+      const payloadEl = document.getElementById("predict-payload");
+      const options = Array.from(document.getElementById("preset-select").options);
+      statusEl.textContent = `Loading ${options.length} preset cells...`;
+
+      const results = await Promise.all(
+        options.map(async (opt) => {
+          const [lat, lon, peat] = opt.value.split(",");
+          return fetchJson(`${endpoint}?${buildQueryParams(lat, lon, peat)}`);
+        })
+      );
+
+      const failed = results.find((r) => !r.ok);
+      if (failed) {
+        statusEl.textContent = `Failed (HTTP ${failed.status}): ${failed.data.error || "unknown"}`;
+        return;
+      }
+
+      const cells = results.map((r) => r.data.cell);
+      payloadEl.value = JSON.stringify({ cells }, null, 2);
+      statusEl.textContent = `Loaded ${cells.length} cells (${results[0].data.source}), ${cells[0].history.length} days each`;
+    }
+
+    document.getElementById("btn-nasa").addEventListener("click", () => loadTestData("/api/test-data/nasa-power"));
+    document.getElementById("btn-nasa-all").addEventListener("click", () => loadAllPresets("/api/test-data/nasa-power"));
+    document.getElementById("btn-synth").addEventListener("click", () => loadTestData("/api/test-data/synthetic"));
+    document.getElementById("btn-synth-all").addEventListener("click", () => loadAllPresets("/api/test-data/synthetic"));
+
+    document.getElementById("btn-predict").addEventListener("click", async () => {
+      const statusEl = document.getElementById("predict-status");
+      const summaryEl = document.getElementById("predict-summary");
+      const rawEl = document.getElementById("predict-raw");
+      const rawBody = document.getElementById("predict-payload").value.trim();
+
+      clearEl(summaryEl);
+      if (!rawBody) {
+        statusEl.textContent = "Load test data first.";
+        return;
+      }
+
+      statusEl.textContent = "Running prediction...";
+      const { ok, status, data } = await fetchJson("/api/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: rawBody,
+      });
+      rawEl.textContent = JSON.stringify(data, null, 2);
+
+      if (!ok) {
+        statusEl.textContent = `Failed (HTTP ${status}): ${data.detail || data.error || "error"}`;
+        return;
+      }
+
+      statusEl.textContent = `Success (HTTP ${status}) — ${data.predictions.length} cell(s)`;
+      for (const p of data.predictions) {
+        addText(summaryEl, "h4", `Cell: ${p.cell_id} (as of ${p.as_of})`);
+        summaryEl.appendChild(buildTable(
+          ["M1 Class (t+3)", "Officer Level", "M2 Hotspot Prob (5d)", "Alert", "Warnings"],
+          [[
+            p.risk_class_t_plus_3,
+            p.risk_level,
+            p.p_hotspot_5d,
+            String(p.alert),
+            (p.warnings || []).join("; ") || "None",
+          ]]
+        ));
+
+        addText(summaryEl, "p", `M1 Probabilities: ${JSON.stringify(p.risk_probs_t_plus_3)}`);
+
+        if (p.top_drivers && p.top_drivers.length) {
+          addText(summaryEl, "strong", "Top SHAP Drivers:");
+          summaryEl.appendChild(buildTable(
+            ["Feature", "Effect", "SHAP"],
+            p.top_drivers.map((d) => [d.feature, d.effect, d.shap])
+          ));
+        }
+
+        if (p.forecast && p.forecast.length) {
+          addText(summaryEl, "strong", "M3 5-Day Forecast:");
+          summaryEl.appendChild(buildTable(
+            ["Day", "Date", "DC", "GWETTOP"],
+            p.forecast.map((f) => [f.day, f.date, f.dc, f.gwettop])
+          ));
+        }
+      }
+    });
+
+    document.getElementById("btn-bmkg").addEventListener("click", async () => {
+      const statusEl = document.getElementById("bmkg-status");
+      const outEl = document.getElementById("bmkg-result");
+      const adm4 = document.getElementById("adm4").value.trim();
+      clearEl(outEl);
+      statusEl.textContent = "Fetching BMKG...";
+      const { ok, status, data } = await fetchJson(`/api/bmkg/forecast?adm4=${encodeURIComponent(adm4)}`);
+      if (!ok) {
+        statusEl.textContent = `Failed (HTTP ${status}): ${data.detail || data.error || "error"}`;
+        return;
+      }
+      statusEl.textContent = `OK (HTTP ${status}) — ${data.forecast.length} slots`;
+      const lok = data.lokasi || {};
+      addText(outEl, "p", `${lok.desa || ""}, ${lok.kecamatan || ""}, ${lok.kotkab || ""}, ${lok.provinsi || ""}`);
+      addText(outEl, "p", data.attribution || "Sumber data: BMKG");
+      outEl.appendChild(buildTable(
+        ["Local Time", "Temp (C)", "RH (%)", "Rain (mm)", "Wind (m/s)", "Weather"],
+        data.forecast.slice(0, 12).map((r) => [
+          r.local_datetime || r.datetime_utc,
+          r.temp_c,
+          r.rh_pct,
+          r.rain_mm,
+          r.wind_ms,
+          r.weather,
+        ])
+      ));
+    });
+
+    checkHealth();
+  </script>
+</body>
+</html>

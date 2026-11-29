@@ -1,0 +1,12 @@
+{
+  "name": "aol-ai-interface",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Thin test backend and plain HTML frontend for testing aol-ai-model",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
